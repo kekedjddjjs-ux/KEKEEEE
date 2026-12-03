@@ -8,7 +8,9 @@ android {
     namespace = "com.copito.ia"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.copito.ia"
+        val sideBySide = project.hasProperty("a01SideBySide")
+        applicationId = if (sideBySide) "com.copito.ia.a01" else "com.copito.ia"
+        manifestPlaceholders["appLabel"] = if (sideBySide) "Copito IA A01" else "Copito IA"
         minSdk = 24
         targetSdk = 35
         versionCode = 2

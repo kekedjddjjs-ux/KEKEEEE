@@ -27,7 +27,15 @@ La salida es `app/build/outputs/apk/debug/app-debug.apk` para `armeabi-v7a` (ARM
 
 <!-- /coderabbit-ai-generated:v1 -->
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:c43fedfc4c7050d6430a05c49f4b96200f1d37a5d4e02143f3ae6c634c2339bd -->
+
+Para generar una copia independiente destinada a probar la instalación en el A01, usa `./gradlew :app:assembleDebug -Pa01SideBySide`. Se instala con identificador `com.copito.ia.a01` y nombre «Copito IA A01», junto a la versión anterior. Android almacena sus documentos por separado; esta copia no importa automáticamente los archivos de la otra app. Es una alternativa para descartar un conflicto de firma, no una garantía de compatibilidad con el teléfono.
+
 Para pruebas en un emulador x86_64 se puede compilar con `./gradlew :app:assembleDebug -PemulatorBuild`; esta variante no contiene las bibliotecas ARM.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Verificación
 
