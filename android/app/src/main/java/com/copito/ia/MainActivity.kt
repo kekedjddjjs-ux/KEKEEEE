@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintDocumentInfo
@@ -26,9 +27,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
@@ -47,6 +60,10 @@ import kotlin.concurrent.thread
 
 class MainActivity : ComponentActivity() {
     private lateinit var web: WebView
+    private var startupMessage by mutableStateOf<String?>("Preparando Copito…")
+    @Volatile private var destroyed = false
+    @Volatile private var serverFailed = false
+    @Volatile private var pageRequested = false
     private var chooser: ValueCallback<Array<Uri>>? = null
     private var pendingExport: Pair<String, String>? = null
     private val token = ByteArray(32).also { SecureRandom().nextBytes(it) }.joinToString("") { "%02x".format(it.toInt() and 255) }
@@ -60,8 +77,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         PdfBridge.context = applicationContext
-        if (!Python.isStarted()) Python.start(AndroidPlatform(this))
-        setContent { MaterialTheme { AndroidView(modifier = Modifier.fillMaxSize(), factory = {
+        setContent { MaterialTheme { Box(modifier = Modifier.fillMaxSize()) {
+            AndroidView(modifier = Modifier.fillMaxSize(), factory = {
             WebView(it).also { view ->
                 web = view
                 view.settings.javaScriptEnabled = true
@@ -70,6 +87,9 @@ class MainActivity : ComponentActivity() {
                 view.settings.allowContentAccess = true
                 view.addJavascriptInterface(NativeActions(), "CopitoAndroid")
                 view.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(v: WebView, url: String) {
+                        if (url == base || url == "$base/") startupMessage = null
+                    }
                     override fun shouldInterceptRequest(v: WebView, request: WebResourceRequest): WebResourceResponse? {
                         val u = request.url
                         if (u.scheme == "content" || (u.scheme == "http" && u.host == "127.0.0.1" && u.port == port)) return null
@@ -98,23 +118,50 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-        }) } }
+            })
+            startupMessage?.let { message ->
+                Column(modifier = Modifier.fillMaxSize().background(Color(0xFFF3F6EB)).padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center) {
+                    if (!serverFailed) CircularProgressIndicator()
+                    Text(message, modifier = Modifier.padding(top = 16.dp))
+                }
+            }
+        } } }
+        thread(name = "copito-wait") {
+            val startedAt = SystemClock.elapsedRealtime()
+            var slowMessageShown = false
+            while (!destroyed && !serverFailed && !pageRequested) {
+                try {
+                    val c = URL("$base/api/health").openConnection() as HttpURLConnection
+                    val ok = try {
+                        c.setRequestProperty("X-Copito-Session", token)
+                        c.connectTimeout = 1000; c.readTimeout = 5000
+                        c.responseCode == 200
+                    } finally { c.disconnect() }
+                    if (ok) runOnUiThread {
+                        if (!destroyed && !serverFailed && !pageRequested && ::web.isInitialized) {
+                            pageRequested = true
+                            web.loadUrl(base, mapOf("X-Copito-Session" to token))
+                        }
+                    }
+                } catch (_: Exception) { }
+                if (!slowMessageShown && SystemClock.elapsedRealtime() - startedAt >= 30000) {
+                    slowMessageShown = true
+                    runOnUiThread { if (!destroyed && !pageRequested && !serverFailed) startupMessage = "Copito sigue preparándose. Esperá un momento…" }
+                }
+                Thread.sleep(500)
+            }
+        }
         thread(name = "copito-server") {
             try {
-                thread(name = "copito-wait") {
-                    repeat(120) {
-                        try {
-                            val c = URL("$base/api/health").openConnection() as HttpURLConnection
-                            c.setRequestProperty("X-Copito-Session", token); c.connectTimeout = 250; c.readTimeout = 250
-                            val ok = c.responseCode == 200; c.disconnect()
-                            if (ok) { runOnUiThread { web.loadUrl(base, mapOf("X-Copito-Session" to token)) }; return@thread }
-                        } catch (_: Exception) { }
-                        Thread.sleep(250)
-                    }
-                    runOnUiThread { Toast.makeText(this, "No se pudo iniciar Copito.", Toast.LENGTH_LONG).show() }
-                }
+                if (!Python.isStarted()) Python.start(AndroidPlatform(applicationContext))
                 Python.getInstance().getModule("copito.bootstrap").callAttr("run", filesDir.absolutePath, token, port)
-            } catch (e: Exception) { runOnUiThread { Toast.makeText(this, "No se pudo iniciar Copito: ${e.message}", Toast.LENGTH_LONG).show() } }
+                if (!destroyed) error("El servidor se detuvo")
+            } catch (e: Exception) {
+                serverFailed = true
+                runOnUiThread { if (!destroyed) startupMessage = "No se pudo iniciar Copito. Cerrá la app y volvé a abrirla." }
+            }
         }
     }
     private fun openDoc(id: String, format: String): ByteArray {
@@ -186,5 +233,5 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-    override fun onDestroy() { if (::web.isInitialized) web.destroy(); super.onDestroy() }
+    override fun onDestroy() { destroyed = true; if (::web.isInitialized) web.destroy(); super.onDestroy() }
 }

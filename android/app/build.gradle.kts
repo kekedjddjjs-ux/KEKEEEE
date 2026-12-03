@@ -13,8 +13,8 @@ android {
         manifestPlaceholders["appLabel"] = if (sideBySide) "Copito IA A01" else "Copito IA"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
         ndk { abiFilters += if (project.hasProperty("emulatorBuild")) listOf("x86_64") else listOf("armeabi-v7a") }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
