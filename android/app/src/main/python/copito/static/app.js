@@ -27,7 +27,7 @@ function scheduleSave(){clearTimeout(saveTimer);$('save-state').textContent='Gua
 async function persist(){clearTimeout(saveTimer);saveTimer=null;if(!active)return;const snapshot={...active},version=revision;const request=()=>api(`/api/documents/${snapshot.id}`,{method:'PATCH',headers:{'Content-Type':'application/json'},body:JSON.stringify({copies:snapshot.copies,margin:snapshot.margin,body:snapshot.body,name:snapshot.name,orientation:snapshot.orientation})});saveQueue=saveQueue.catch(()=>{}).then(request).then(doc=>{saveError=null;if(active?.id===doc.id&&revision===version)$('save-state').innerHTML='<i></i> Guardado';updateLocal(doc);}).catch(err=>{saveError=err;$('save-state').textContent='No se pudo guardar';toast(err.message,true);});await saveQueue;}
 async function flushSave(){if(saveTimer){clearTimeout(saveTimer);saveTimer=null;await persist();}await saveQueue;if(saveError)throw saveError;}
 function setCopies(value){if(!active)return;const n=Math.trunc(Number(value));if(!Number.isFinite(n)||n<1||n>200){$('copies-input').value=active.copies;toast('Elegí entre 1 y 200 copias por hoja.',true);return;}active.copies=n;$('copies-input').value=n;renderPaper();scheduleSave();}
-async function applyPrompt(message){await flushSave();const result=await api(`/api/documents/${active.id}/prompt`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message})});active=result.document;updateLocal(active);$('copies-input').value=active.copies;$('body-input').value=active.body;renderPaper();$('editor-reply').textContent=result.message;if(result.action==='uppercase')await uppercaseDialog();}
+async function applyPrompt(message){await flushSave();const result=await api(`/api/documents/${active.id}/prompt`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message})});active=result.document;updateLocal(active);$('copies-input').value=active.copies;$('body-input').value=active.body;renderPaper();$('editor-reply').textContent=result.message;if(result.action==='uppercase'){if(!active.preview_url)throw Error('Adjuntá una imagen o un PDF para usarlo como referencia.');imageDialog(active);}}
 async function blank(){await flushSave();const doc=await api('/api/documents/blank',{method:'POST'});updateLocal(doc);await openEditor(doc);$('body-input').focus();$('body-input').select();}
 async function newProject(){await flushSave();attached=null;active=null;pendingPrompt='';renderAttachment();$('prompt-input').value='';showView('home');$('prompt-input').focus();}
 document.querySelectorAll('[data-view]').forEach(b=>b.addEventListener('click',run(async()=>{await flushSave();showView(b.dataset.view);})));document.addEventListener('click',run(async e=>{const card=e.target.closest('[data-open]');if(card)await openEditor(card.dataset.open);if(e.target.closest('[data-upload]'))pickFile('editor');const preset=e.target.closest('[data-copies]');if(preset)setCopies(+preset.dataset.copies);const exp=e.target.closest('[data-export]');if(exp){$('download-menu').hidden=true;await flushSave();if(window.CopitoAndroid){window.CopitoAndroid.export(active.id,exp.dataset.export);return;}toast('Preparando tu descarga…');const response=await fetch(`/api/documents/${active.id}/export/${exp.dataset.export}`);if(!response.ok){const data=await response.json();throw Error(data.detail||'No se pudo descargar.');}const url=URL.createObjectURL(await response.blob());const link=document.createElement('a');link.href=url;link.download=`Copito-${active.copies}-copias.${exp.dataset.export}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),10000);toast('¡Tu archivo está listo!');}}));
@@ -119,7 +119,106 @@ bind('ocr-button','click',async()=>{
  });
  window.CopitoAndroid.ocr(ident);
 });
-bind('uppercase-button','click',()=>uppercaseDialog());
+let imageJobPending = false;
+
+function imageDialog(reference = null, description = '') {
+ const editing = Boolean(reference);
+ dialog(`<span class="eyebrow">ESTUDIO DE IMÁGENES</span>
+ <h2>${editing ? 'Pasar a imprenta MAYÚSCULA' : 'Generar imagen con IA'}</h2>
+ ${editing ? '<p>La IA intentará conservar el diseño, las palabras y los acentos. Compará el resultado con la imagen de referencia antes de aplicarlo.</p>' : ''}
+ <form id="image-ai-form">
+ <label for="image-provider">Motor de imagen</label>
+ <select id="image-provider"><option value="openai">OpenAI Image API</option><option value="flux">${editing ? 'Qwen Image Edit' : 'FLUX.1 Schnell'} · ComfyUI / PyTorch</option></select>
+ <div id="image-openai-fields"><label for="image-api-key">Clave de la API de OpenAI</label>
+ <input id="image-api-key" type="password" autocomplete="off" maxlength="512" spellcheck="false">
+ <p>Copito no guarda la clave. OpenAI recibe el texto${editing ? ' y la imagen de referencia' : ''}; la API puede tener costo.</p></div>
+ <div id="image-flux-fields" hidden>
+ <p>${editing ? 'Usá una computadora con ComfyUI y Qwen Image Edit.' : 'Usá una computadora con ComfyUI y el modelo flux1-schnell-fp8.safetensors.'}</p>
+ <label for="image-engine-url">Dirección de ComfyUI</label><input id="image-engine-url" type="url" maxlength="300" placeholder="http://192.168.1.20:8188"></div>
+ <label for="image-ai-prompt">${editing ? 'Indicaciones extra (opcional)' : '¿Qué imagen querés crear?'}</label>
+ <textarea id="image-ai-prompt" rows="3" maxlength="2000" ${editing ? '' : 'required'}></textarea>
+ <button type="submit" class="primary-button" id="image-ai-submit">${editing ? 'Crear vista previa' : 'Generar imagen'}</button>
+ </form><div id="image-ai-result" aria-live="polite"></div>`);
+ $('info-dialog').classList.add('recreation-dialog');
+ const form = $('image-ai-form'), result = $('image-ai-result'), provider = $('image-provider');
+ const prompt = $('image-ai-prompt'), key = $('image-api-key'), server = $('image-engine-url');
+ const submit = $('image-ai-submit'), modal = $('info-dialog');
+ const current = () => form.isConnected && modal.open;
+ prompt.value = description;
+ provider.onchange = run(async () => {
+  const local = provider.value === 'flux';
+  $('image-openai-fields').hidden = local;
+  $('image-flux-fields').hidden = !local;
+  if(local && !server.value) server.value = (await api('/api/image-engine')).url;
+ });
+ form.onsubmit = run(async event => {
+  event.preventDefault();
+  if(imageJobPending) throw Error('Esperá a que termine la generación anterior.');
+  const text = prompt.value.trim(), motor = provider.value;
+  if(!editing && !text) throw Error('Escribí qué imagen querés crear.');
+  const apiKey = motor === 'openai' ? key.value.trim() : '';
+  const engineUrl = server.value.trim();
+  if(motor === 'flux' && !engineUrl) throw Error('Ingresá la dirección de ComfyUI.');
+  imageJobPending = true;
+  submit.disabled = true;
+  result.textContent = 'Generando imagen… Puede tardar unos minutos.';
+  const post = (url, payload, method = 'POST') => api(url, {
+   method, headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload)
+  });
+  try {
+   if(motor === 'flux') await post('/api/image-engine', {url: engineUrl}, 'PUT');
+   if(!editing) {
+    const doc = await post('/api/images/generate', {prompt: text, provider: motor, api_key: apiKey || null});
+    updateLocal(doc);
+    if(current()) {
+     modal.close();
+     await openEditor(doc);
+    }
+    toast('Imagen generada. La encontrás en Mis documentos.');
+   } else {
+    const base = `/api/documents/${reference.id}`;
+    const candidate = motor === 'openai'
+     ? await post(`${base}/openai-uppercase`, {instructions: text, api_key: apiKey || null})
+     : await post(`${base}/recreate`, {instructions: text});
+    if(!current()) return;
+    result.innerHTML = `<div class="recreation-compare">
+    <figure><img src="${escapeHtml(reference.preview_url)}" alt="Imagen de referencia"><figcaption>Referencia</figcaption></figure>
+    <figure><img src="${escapeHtml(candidate.preview_url)}" alt="Vista previa en mayúsculas"><figcaption>Vista previa · Revisá las letras</figcaption></figure>
+    </div><button type="button" class="primary-button" id="image-ai-accept">Aplicar a mis copias</button>`;
+    const accept = $('image-ai-accept');
+    accept.onclick = run(async () => {
+     accept.disabled = true;
+     try {
+      await flushSave();
+      const doc = await post(`${base}/recreate/accept`, {token: candidate.token});
+      updateLocal(doc);
+      if(active?.id === doc.id) {
+       active = doc;
+       $('restore-button').hidden = false;
+       renderPaper();
+      }
+      if(current()) modal.close();
+      toast('Imagen aplicada a todas las copias.');
+     } finally { accept.disabled = false; }
+    });
+   }
+  } catch(error) {
+   if(current()) result.textContent = error.message;
+   else throw error;
+  } finally {
+   key.value = '';
+   imageJobPending = false;
+   submit.disabled = false;
+  }
+ });
+}
+
+bind('generate-image-button','click',()=>imageDialog(null, $('prompt-input').value.trim()));
+bind('uppercase-button','click',async()=>{
+ await flushSave();
+ if(!active?.preview_url) throw Error('Adjuntá una imagen o un PDF para usarlo como referencia.');
+ imageDialog(active);
+});
 bind('image-engine-button','click',()=>uppercaseDialog(false));
 bind('restore-button','click',async()=>{await flushSave();const doc=await api(`/api/documents/${active.id}/restore`,{method:'POST'});active=doc;updateLocal(doc);renderPaper();$('restore-button').hidden=true;toast('Imagen original restaurada.');});
 bind('print-button','click',async()=>{await flushSave();if(window.CopitoAndroid){window.CopitoAndroid.print(active.id);return;}dialog('<h2>Preparar impresión</h2><iframe id="print-frame" title="Vista previa y ajustes de impresión"></iframe>');$('info-dialog').classList.add('print-dialog');$('print-frame').src=`/api/documents/${active.id}/print`;});

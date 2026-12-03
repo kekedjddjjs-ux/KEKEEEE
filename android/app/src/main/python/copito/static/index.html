@@ -5,7 +5,7 @@
 <meta name="theme-color" content="#f7f8f5"><title>Copito IA · Tu compañero creativo</title>
 <link rel="icon" href="/static/assets/copito.png"><link rel="stylesheet" href="/static/style.css">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;450;500;550;600;650;700&family=Manrope:wght@400;500;600;650;700;750;800&display=swap" rel="stylesheet">
-<script src="/static/app.js?v=20261111-9" defer></script>
+<script src="/static/app.js?v=image-edition-1" defer></script>
 </head>
 <body>
 <div class="app-shell">
@@ -30,7 +30,7 @@
 <div class="hero-title"><h1>Copito <span>IA</span><span class="title-dot">.</span></h1><span class="mascot-credit"><img src="/static/assets/copito.png" alt="Copito, un perrito blanco con sombrero" class="hero-dog"><small class="creator-credit">Creado por Nico</small></span></div>
 <p class="hero-subtitle">Crea tus automatizaciones papi, adjunta un archivo.</p>
 <form class="composer" id="prompt-form"><div id="attachment-chip" class="attachment-chip" hidden></div><textarea id="prompt-input" aria-label="Pedile algo a Copito" placeholder="¿Qué creamos hoy, Papi?" rows="2"></textarea><div class="composer-bottom"><button type="button" class="attach-button" id="attach-button"><span data-icon="plus"></span><span>Adjuntar archivo</span></button><div class="composer-actions"><span class="engine-label"><i></i> Copito local <span data-icon="chevron-down"></span></span><button class="send-button" type="submit" aria-label="Crear documento"><span data-icon="arrow-up"></span></button></div></div></form>
-<div class="quick-prompts"><button data-prompt="Hacé 2 copias en una hoja A4"><span data-icon="copies"></span> 2 copias en A4</button><button data-prompt="Hacé 4 copias en una hoja A4"><span data-icon="grid"></span> 4 copias en A4</button><button data-prompt="Convertí a imprenta mayúscula"><span data-icon="file-edit"></span> Imprenta MAYÚSCULA</button><button id="hero-blank"><span data-icon="file-edit"></span> Crear un documento</button></div>
+<div class="quick-prompts"><button id="generate-image-button"><span data-icon="sparkles"></span> Generar imagen con IA</button><button data-prompt="Hacé 2 copias en una hoja A4"><span data-icon="copies"></span> 2 copias en A4</button><button data-prompt="Hacé 4 copias en una hoja A4"><span data-icon="grid"></span> 4 copias en A4</button><button data-prompt="Convertí a imprenta mayúscula"><span data-icon="file-edit"></span> Imprenta MAYÚSCULA</button><button id="hero-blank"><span data-icon="file-edit"></span> Crear un documento</button></div>
 <div class="hero-footnote"><span data-icon="shield"></span> Copias locales. Recreación con tu motor de IA.</div>
 </div><div class="location-caption"><span data-icon="pin"></span> Monteros, Tucumán <span class="location-separator">·</span> Nuestro lugar en el mundo</div>
 </section>

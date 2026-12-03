@@ -9,13 +9,29 @@ android {
     compileSdk = 35
     defaultConfig {
         val sideBySide = project.hasProperty("a01SideBySide")
-        applicationId = if (sideBySide) "com.copito.ia.a01" else "com.copito.ia"
-        manifestPlaceholders["appLabel"] = if (sideBySide) "Copito IA A01" else "Copito IA"
+        val imageEdition = project.hasProperty("imageEdition")
+        require(!(sideBySide && imageEdition)) { "Select only one alternate package." }
+        applicationId = when {
+            imageEdition -> "com.copito.ia.images"
+            sideBySide -> "com.copito.ia.a01"
+            else -> "com.copito.ia"
+        }
+        manifestPlaceholders["appLabel"] = when {
+            imageEdition -> "Copito IA Imágenes"
+            sideBySide -> "Copito IA A01"
+            else -> "Copito IA"
+        }
         minSdk = 24
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2"
-        ndk { abiFilters += if (project.hasProperty("emulatorBuild")) listOf("x86_64") else listOf("armeabi-v7a") }
+        versionCode = if (imageEdition) 4 else 3
+        versionName = if (imageEdition) "1.3" else "1.2"
+        ndk {
+            abiFilters += when {
+                project.hasProperty("emulatorBuild") -> listOf("x86_64")
+                imageEdition -> listOf("armeabi-v7a", "arm64-v8a")
+                else -> listOf("armeabi-v7a")
+            }
+        }
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     buildFeatures { compose = true }

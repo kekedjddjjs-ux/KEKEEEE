@@ -8,7 +8,23 @@ Este proyecto reutiliza la interfaz y el backend Python del paquete Linux inclui
 
 Selección de fotos o documentos, recorte, brillo, contraste, saturación, reducción de tamaño, JPEG con metadatos de 300 DPI, vista previa de reconocimiento de texto en el dispositivo con ML Kit, y exportaciones PDF, PNG y DOCX. Se puede revisar y corregir el texto detectado antes de generar la vista previa en mayúsculas y restaurar la imagen original. El relleno del fondo de texto es aproximado y puede no preservar dibujos o fondos complejos. La impresión usa el panel de impresión de Android; el servicio de impresión y la impresora deben estar configurados en el teléfono. El número de píxeles y el tamaño físico determinan el detalle real de impresión: la etiqueta DPI por sí sola no añade resolución.
 
-El motor de recreación existente requiere ComfyUI y los modelos Qwen Image Edit configurados en otra máquina accesible desde el teléfono. OpenAI Image API y ControlNet no están conectados en esta versión; requieren infraestructura, modelos o credenciales adicionales. El video de YouTube incrustado se bloquea dentro de la aplicación por la seguridad del puente nativo; el enlace para abrir YouTube externamente permanece disponible.
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:aa6b0161b9e9858998b98bcbd1f3dd7f1e94d1f0040b63ae8b02ee10c9bb7d18 -->
+
+## Generar y editar con IA
+
+- Desde Inicio, elegí **Generar imagen con IA** y describí lo que querés. La imagen se guarda en **Mis documentos** y se abre en el editor para recortar, imprimir o descargar.
+- Para una foto, adjuntala, abrila en el editor y elegí **Imprenta MAYÚSCULA · Recrear con IA**. Revisá palabras, signos y acentos en la vista previa antes de aplicarla. El original se conserva.
+- **OpenAI Image API:** requiere conexión, una clave de un proyecto con acceso a GPT Image y facturación de la API. La APK envía la clave directamente a OpenAI por HTTPS y no la guarda. Se envía la descripción y, para una edición, la imagen de referencia. Usá una clave de un proyecto propio y no compartas el archivo de configuración de tu proveedor.
+- **ComfyUI / PyTorch:** ejecutá ComfyUI en una computadora accesible desde el teléfono. Para texto a imagen, instalá `flux1-schnell-fp8.safetensors` en `models/checkpoints/`, siguiendo el [ejemplo oficial de FLUX](https://comfyanonymous.github.io/ComfyUI_examples/flux/#simple-to-use-fp8-checkpoint-version). Para editar una referencia, sigue la [guía de Qwen Image Edit](https://docs.comfy.org/tutorials/image/qwen/qwen-image-edit); Copito comprueba los archivos requeridos al usar ese motor. Ingresá la dirección de tu equipo en el diálogo. PyTorch y los modelos corren en esa computadora.
+- El botón de OCR local sigue disponible si preferís corregir el texto detectado manualmente.
+
+## APK de imágenes
+
+Compilá con `./gradlew :app:assembleDebug -PimageEdition`. Mantiene Android 7.0 como mínimo y admite ARM de 32 y 64 bits. Se instala separada como «Copito IA Imágenes» para conservar la APK original instalada; cada una tiene su biblioteca.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Compilar
 

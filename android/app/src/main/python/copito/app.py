@@ -21,11 +21,11 @@ try:
     import fitz
 except ImportError:
     from . import android_fitz as fitz
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from PIL import Image, ImageOps, ImageEnhance, ImageDraw, ImageFont
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr, constr
 from reportlab.pdfgen import canvas
 from reportlab.lib.utils import ImageReader
 from reportlab.platypus import Paragraph
@@ -91,7 +91,11 @@ def connection():
 
 def get_document(doc_id):
     with connection() as db:
-        row = db.execute('SELECT * FROM documents WHERE id=?', (doc_id,)).fetchone()
+        return select_document(db, doc_id)
+
+
+def select_document(db, doc_id):
+    row = db.execute('SELECT * FROM documents WHERE id=?', (doc_id,)).fetchone()
     if not row:
         raise HTTPException(404, 'No encontramos este documento.')
     return dict(row)
@@ -483,6 +487,17 @@ class RecreateRequest(BaseModel):
     negative: str = Field(default='', max_length=2000)
 
 
+class GenerateImageRequest(BaseModel):
+    prompt: constr(strip_whitespace=True, min_length=1, max_length=2000)
+    provider: Literal['openai', 'flux'] = 'openai'
+    api_key: SecretStr | None = None
+
+
+class OpenAIEditRequest(BaseModel):
+    instructions: constr(strip_whitespace=True, max_length=2000) = ''
+    api_key: SecretStr | None = None
+
+
 class AcceptImage(BaseModel):
     token: str = Field(min_length=32, max_length=32, pattern=r'^[a-f0-9]{32}$')
 
@@ -524,6 +539,66 @@ def engine_call(operation):
 def check_engine():
     from .image_engine import check
     return engine_call(check)
+
+
+def call_openai(request, key, prompt, source=None):
+    from .image_engine import EngineError, openai_image
+    protected = bool(os.getenv('COPITO_TOKEN'))
+    if not protected and request.url.scheme != 'https':
+        raise HTTPException(403, 'Usá la APK o abrí Copito por HTTPS para enviar una clave.')
+    secret = (key.get_secret_value().strip() if key else '') or (os.getenv('OPENAI_API_KEY', '') if protected else '')
+    if not secret:
+        raise HTTPException(422, 'Ingresá tu clave de la API de OpenAI.')
+    if not re.fullmatch(r'[A-Za-z0-9_-]{8,512}', secret):
+        raise HTTPException(422, 'Revisá el formato de tu clave de OpenAI.')
+    try:
+        with httpx.Client(base_url='https://api.openai.com', headers={'Authorization': f'Bearer {secret}'},
+                          timeout=httpx.Timeout(180, connect=10), trust_env=False) as client:
+            return openai_image(client, prompt, source)
+    except EngineError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    except httpx.TimeoutException as exc:
+        raise HTTPException(504, 'OpenAI tardó demasiado. Revisá el uso antes de volver a generar.') from exc
+    except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError, OSError) as exc:
+        raise HTTPException(502, 'No se pudo recibir una imagen válida de OpenAI.') from exc
+
+
+def normalize_ai_image(output):
+    from .image_engine import IMAGE_LIMIT
+    if len(output) > IMAGE_LIMIT:
+        raise HTTPException(502, 'La imagen generada supera los 20 MB.')
+    try:
+        with Image.open(io.BytesIO(output)) as image:
+            width, height = image.size
+            if width * height > 8_000_000:
+                raise ValueError('Imagen demasiado grande')
+            buffer = io.BytesIO()
+            image.convert('RGBA').save(buffer, format='PNG')
+        return buffer.getvalue(), width, height
+    except (ValueError, OSError, Image.DecompressionBombError) as exc:
+        raise HTTPException(502, 'El motor no devolvió una imagen válida o es demasiado grande.') from exc
+
+
+@app.post('/api/images/generate', status_code=201)
+def create_ai_image(request: Request, payload: GenerateImageRequest):
+    from .image_engine import generate_flux
+    if payload.provider == 'flux':
+        output = engine_call(lambda client: generate_flux(client, payload.prompt))
+    else:
+        output = call_openai(request, payload.api_key, payload.prompt)
+    png, width, height = normalize_ai_image(output)
+    ident = uuid.uuid4().hex
+    path = DATA / f'{ident}.preview.png'
+    try:
+        path.write_bytes(png)
+        with connection() as db:
+            db.execute('INSERT INTO documents (id,name,kind,source,preview,width,height,copies,margin,body,created) VALUES (?,?,?,?,?,?,?,?,?,?,?)',
+                       (ident, 'Imagen IA', 'image', '', str(path), width, height, 1, 0, '',
+                        datetime.now(timezone.utc).isoformat()))
+    except (OSError, sqlite3.Error):
+        path.unlink(missing_ok=True)
+        raise
+    return public(get_document(ident))
 
 
 @app.post('/api/documents/{doc_id}/ocr')
@@ -680,15 +755,32 @@ def recreate(doc_id: str, request: RecreateRequest):
     if not doc['preview']:
         raise HTTPException(422, 'Adjuntá una imagen o un PDF para usarlo como referencia.')
     output = engine_call(lambda client: generate(client, image_path(doc), request.instructions, request.negative))
+    return save_ai_candidate(doc_id, output)
+
+
+@app.post('/api/documents/{doc_id}/openai-uppercase')
+def openai_uppercase(doc_id: str, request: Request, payload: OpenAIEditRequest):
+    from .image_engine import PROMPT
+    doc = get_document(doc_id)
+    if not doc['preview']:
+        raise HTTPException(422, 'Adjuntá una imagen o un PDF para usarlo como referencia.')
+    output = call_openai(request, payload.api_key, PROMPT + payload.instructions, image_path(doc))
+    png, _, _ = normalize_ai_image(output)
+    return save_ai_candidate(doc_id, png)
+
+
+def save_ai_candidate(doc_id, output):
     token = uuid.uuid4().hex
     path = DATA / f'{doc_id}.candidate-{token}.png'
-    path.write_bytes(output)
-    with connection() as db:
-        # Document may have been deleted while the motor was generating.
-        updated = db.execute('UPDATE documents SET candidate=? WHERE id=?', (str(path), doc_id)).rowcount
-    if not updated:
+    try:
+        path.write_bytes(output)
+        with connection() as db:
+            db.execute('BEGIN IMMEDIATE')
+            doc = select_document(db, doc_id)
+            db.execute('UPDATE documents SET candidate=? WHERE id=?', (str(path), doc_id))
+    except (HTTPException, OSError, sqlite3.Error):
         path.unlink(missing_ok=True)
-        raise HTTPException(404, 'El documento se eliminó durante la generación.')
+        raise
     if doc['candidate'] and doc['candidate'] != doc['uppercase_preview']: Path(doc['candidate']).unlink(missing_ok=True)
     return {'token': token, 'preview_url': f'/api/documents/{doc_id}/candidate/{token}'}
 
@@ -703,13 +795,17 @@ def candidate_preview(doc_id: str, token: str):
 
 @app.post('/api/documents/{doc_id}/recreate/accept')
 def accept_recreation(doc_id: str, request: AcceptImage):
-    doc = get_document(doc_id)
     expected = f'{doc_id}.candidate-{request.token}.png'
-    if not doc['candidate'] or Path(doc['candidate']).name != expected:
-        raise HTTPException(409, 'La vista previa cambió. Generá una nueva imagen o revisá la última.')
     # Keep the candidate file for its review URL; original file always remains intact.
     with connection() as db:
-        db.execute('UPDATE documents SET uppercase_preview=?, uppercase_enabled=1 WHERE id=?', (doc['candidate'], doc_id))
+        db.execute('BEGIN IMMEDIATE')
+        doc = select_document(db, doc_id)
+        if not doc['candidate'] or Path(doc['candidate']).name != expected:
+            raise HTTPException(409, 'La vista previa cambió. Generá una nueva imagen o revisá la última.')
+        with Image.open(doc['candidate']) as image:
+            width, height = image.size
+        db.execute('UPDATE documents SET uppercase_preview=?, uppercase_enabled=1, width=?, height=? WHERE id=?',
+                   (doc['candidate'], width, height, doc_id))
     if doc['uppercase_preview'] and doc['uppercase_preview'] != doc['candidate']:
         Path(doc['uppercase_preview']).unlink(missing_ok=True)
     return public(get_document(doc_id))

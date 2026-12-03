@@ -101,3 +101,95 @@ def test_uppercase_preview_is_reviewed_before_commit():
     assert client.post(path + '/restore').json()['uppercase_enabled'] == 0
     bad = dict(line, right=101)
     assert client.post(path + '/uppercase-preview', json={'lines': [bad]}).status_code == 422
+
+
+def fake_ai_png():
+    output = io.BytesIO()
+    Image.new('RGB', (72, 96), 'green').save(output, format='PNG')
+    return output.getvalue()
+
+
+def test_openai_generation_and_edit_with_preview_and_restore(monkeypatch):
+    import base64
+    import json
+    import httpx
+    from copito import app as backend
+
+    paths = []
+
+    def provider(request):
+        assert request.url.host == 'api.openai.com'
+        assert request.headers['Authorization'] == 'Bearer test-image-key-123'
+        paths.append(request.url.path)
+        if request.url.path == '/v1/images/generations':
+            data = json.loads(request.content)
+            assert data['prompt'] == 'Un perro con sombrero'
+            assert data['model'] == 'gpt-image-1'
+        else:
+            assert request.url.path == '/v1/images/edits'
+            assert request.headers['Content-Type'].startswith('multipart/form-data;')
+            assert b'name="image[]"; filename="referencia.png"' in request.content
+            assert b'UPPERCASE PRINT LETTERS' in request.content
+            assert b'Preserve the exact wording, accents' in request.content
+        return httpx.Response(200, json={'data': [{'b64_json': base64.b64encode(fake_ai_png()).decode()}]})
+
+    actual_client = httpx.Client
+    monkeypatch.setattr(backend.httpx, 'Client', lambda **kw: actual_client(transport=httpx.MockTransport(provider), **kw))
+    key = {'api_key': 'test-image-key-123'}
+    created = client.post('/api/images/generate', json=key | {'prompt': 'Un perro con sombrero'})
+    assert created.status_code == 201, created.text
+    image = created.json()
+    assert (image['width'], image['height'], image['copies']) == (72, 96, 1)
+    assert client.get(image['preview_url']).status_code == 200
+    assert client.get(f"/api/documents/{image['id']}/export/pdf").status_code == 200
+
+    reference = upload_image()
+    original = client.get(reference['preview_url']).content
+    route = f"/api/documents/{reference['id']}"
+    edited = client.post(route + '/openai-uppercase', json=key)
+    assert edited.status_code == 200, edited.text
+    assert client.get(reference['preview_url']).content == original
+    candidate = edited.json()
+    assert client.get(candidate['preview_url']).content != original
+    applied = client.post(route + '/recreate/accept', json={'token': candidate['token']}).json()
+    assert (applied['width'], applied['height']) == (72, 96)
+    restored = client.post(route + '/restore').json()
+    assert (restored['width'], restored['height']) == (100, 50)
+    assert client.get(restored['preview_url']).content == original
+    assert paths == ['/v1/images/generations', '/v1/images/edits']
+
+
+def test_openai_missing_key_and_invalid_output_leave_library_unchanged(monkeypatch):
+    from copito import app as backend
+
+    monkeypatch.delenv('OPENAI_API_KEY', raising=False)
+    before = client.get('/api/documents').json()
+    assert client.post('/api/images/generate', json={'prompt': 'test'}).status_code == 422
+    monkeypatch.setattr(backend, 'call_openai', lambda *args: b'not a PNG')
+    assert client.post('/api/images/generate', json={'prompt': 'test'}).status_code == 502
+    assert client.get('/api/documents').json() == before
+
+
+def test_flux_submits_prompt_and_uses_only_expected_output():
+    import json
+    import httpx
+    from copito.image_engine import generate_flux
+
+    def provider(request):
+        if request.url.path == '/prompt':
+            graph = json.loads(request.content)['prompt']
+            assert graph['1']['inputs']['ckpt_name'] == 'flux1-schnell-fp8.safetensors'
+            assert graph['2']['inputs']['text'] == 'Montañas de Tucumán'
+            return httpx.Response(200, json={'prompt_id': 'job'})
+        if request.url.path == '/history/job':
+            return httpx.Response(200, json={'job': {'outputs': {
+                '7': {'images': [{'filename': 'result.png', 'type': 'output'}]},
+            }}})
+        assert request.url.path == '/view'
+        assert request.url.params['filename'] == 'result.png'
+        return httpx.Response(200, content=fake_ai_png())
+
+    with httpx.Client(base_url='http://mock-comfy', transport=httpx.MockTransport(provider)) as comfy:
+        output = generate_flux(comfy, 'Montañas de Tucumán')
+    with Image.open(io.BytesIO(output)) as generated:
+        assert generated.size == (72, 96)
